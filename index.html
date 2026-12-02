@@ -35,6 +35,10 @@
   #prev { max-width: 100%; max-height: 78vh; display: none; }
   #log { height: 150px; overflow: auto; background: #111827; color: #d1d5db; font: 12px/1.5 Consolas, monospace;
          padding: 8px; border-radius: 6px; white-space: pre-wrap; margin-top: 10px; }
+  #gpswarn { display: none; margin-top: 10px; padding: 10px 12px; border: 1px solid #e0a4a0; background: #fdecea; color: #8a1c14; border-radius: 6px; }
+  #gpswarn b { display: block; margin-bottom: 4px; }
+  #gpswarn button { margin-top: 8px; background: #c0392b; border-color: #c0392b; color: #fff; font-weight: 600; }
+  #gpswarn button:hover:not(:disabled) { background: #a93226; }
   .stack { display: flex; flex-direction: column; gap: 14px; }
   /* pemilih peta */
   #pk { position: fixed; inset: 0; z-index: 3000; background: #fff; display: none; flex-direction: column;
@@ -75,8 +79,13 @@
         <div><label for="time">Jam</label><input id="time" type="time"></div>
       </div>
       <div class="row">
-        <div><label for="lat">Lat</label><input id="lat" type="text" inputmode="decimal" placeholder="-8.181217"></div>
-        <div><label for="lon">Long</label><input id="lon" type="text" inputmode="decimal" placeholder="112.913042"></div>
+        <div><label for="lat">Lat</label><input id="lat" type="text" inputmode="decimal" placeholder="dari EXIF / peta"></div>
+        <div><label for="lon">Long</label><input id="lon" type="text" inputmode="decimal" placeholder="dari EXIF / peta"></div>
+      </div>
+      <div id="gpswarn" role="alert">
+        <b>&#9888;&#65039; Foto tidak punya data GPS (EXIF)</b>
+        Koordinat tidak bisa dibaca dari foto ini. Tentukan lokasi secara manual:
+        <div><button id="btnWarnPick" type="button">&#128205; Pilih di peta</button></div>
       </div>
       <div class="row" style="margin-top:8px">
         <button id="btnExif">Ambil dari foto</button>
@@ -240,15 +249,24 @@ async function readMeta(f) {
     } catch (e) {}
   }
 }
+function showGpsWarn(on, scroll) {
+  $('gpswarn').style.display = on ? 'block' : 'none';
+  if (on && scroll) $('gpswarn').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+$('btnWarnPick').onclick = () => $('btnPick').click();
+['lat', 'lon'].forEach(id => $(id).addEventListener('input', () => { if ($('lat').value.trim() && $('lon').value.trim()) showGpsWarn(false); }));
+
 function fillFromMeta(clear) {
   if (meta.dt) { $('date').value = meta.dt.d; $('time').value = meta.dt.t; log('Tanggal/jam dari foto: ' + meta.dt.d + ' ' + meta.dt.t); }
   else log('\u2139\ufe0f Foto tidak punya data tanggal pengambilan (EXIF). Isi tanggal/jam manual.');
   if (meta.lat != null) {
     $('lat').value = meta.lat.toFixed(6); $('lon').value = meta.lon.toFixed(6);
     log('Koordinat dari foto: ' + meta.lat.toFixed(6) + ', ' + meta.lon.toFixed(6));
+    showGpsWarn(false);
   } else {
+    showGpsWarn(true);
     if (clear) { $('lat').value = ''; $('lon').value = ''; }   // hanya saat foto baru dimuat
-    log('\u2139\ufe0f Foto tidak punya data GPS (EXIF). Isi Lat/Long manual jika perlu.');
+    log('\u26a0\ufe0f Foto tidak punya data GPS (EXIF). Gunakan "Pilih di peta" untuk menentukan lokasi.');
     if (!meta.dt) log('   (Foto dari WhatsApp/media sosial biasanya sudah kehilangan EXIF.)');
   }
 }
@@ -260,7 +278,8 @@ if (isMobile) $('btnCam').hidden = false;
 $('btnCam').onclick = () => $('cam').click();
 $('cam').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadPhoto(f, true); };
 
-// Foto dari kamera browser sering tanpa EXIF GPS/tanggal: lengkapi dari jam & lokasi perangkat.
+// Foto dari kamera browser kadang tanpa tanggal EXIF: pakai jam perangkat (waktu pengambilan foto).
+// Koordinat HANYA dari EXIF foto atau dari "Pilih di peta" (tidak diambil dari GPS perangkat).
 async function fillFromDevice() {
   if (meta.dt == null) {
     const n = new Date(), p = v => String(v).padStart(2, '0');
@@ -268,25 +287,12 @@ async function fillFromDevice() {
     $('time').value = p(n.getHours()) + ':' + p(n.getMinutes());
     log('Tanggal/jam diisi dari jam perangkat.');
   }
-  if (meta.lat == null) {
-    if (!navigator.geolocation) { log('\u2139\ufe0f Lokasi perangkat tidak tersedia. Isi Lat/Long manual atau pakai "Pilih di peta".'); return; }
-    log('\u23f3 Mengambil lokasi GPS perangkat...');
-    await new Promise(done => navigator.geolocation.getCurrentPosition(
-      pos => {
-        $('lat').value = pos.coords.latitude.toFixed(6); $('lon').value = pos.coords.longitude.toFixed(6);
-        log('Koordinat dari GPS perangkat: ' + $('lat').value + ', ' + $('lon').value);
-        done();
-      },
-      err => { log('\u26a0\ufe0f Lokasi tidak bisa diambil (' + err.message + '). Izinkan akses lokasi, atau isi Lat/Long manual / "Pilih di peta".'); done(); },
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
-    ));
-  }
 }
 
 $('btnExif').onclick = () => {
   if (!bmp) { alert('Harap unggah foto terlebih dahulu!'); return; }
   fillFromMeta(false);   // kolom yang sudah terisi tidak dihapus bila EXIF tidak punya GPS
-  if (meta.lat == null) alert('Foto ini tidak punya koordinat GPS di EXIF.\nIsi Lat/Long manual, atau pakai "Pilih di peta".');
+  if (meta.lat == null) showGpsWarn(true, true);
 };
 
 // ---------- Geocoding ----------
@@ -527,14 +533,14 @@ $('btnGo').onclick = async () => {
   dt.t = dt.t.slice(0, 5);
   let lat = num($('lat').value), lon = num($('lon').value);
   if ((lat === null) !== (lon === null)) { alert('Isi Lat dan Long bersamaan, atau kosongkan keduanya.'); return; }
-  if (Number.isNaN(lat) || Number.isNaN(lon)) { alert('Lat/Long harus berupa angka, mis. -8.181217'); return; }
+  if (Number.isNaN(lat) || Number.isNaN(lon)) { alert('Lat/Long harus berupa angka desimal.'); return; }
   if (lat !== null && (Math.abs(lat) > 90 || Math.abs(lon) > 180)) { alert('Lat harus -90..90 dan Long -180..180.'); return; }
   const gpsReal = true;
   if (lat === null) {
     if (meta.lat != null) { lat = meta.lat; lon = meta.lon; }
     else {
-      alert('Koordinat belum ada.\nIsi Lat/Long, klik "Ambil dari foto" (EXIF), atau pakai "Pilih di peta".');
-      log('\u26a0\ufe0f Koordinat belum diisi. Proses dibatalkan.');
+      showGpsWarn(true, true);
+      log('\u26a0\ufe0f Koordinat belum ada (foto tanpa GPS EXIF). Proses dibatalkan. Gunakan "Pilih di peta".');
       return;
     }
   }
@@ -617,6 +623,7 @@ $('pkcancel').onclick = () => { $('pk').style.display = 'none'; };
 $('pkok').onclick = () => {
   if (!pmCoord) return;
   $('lat').value = pmCoord[0].toFixed(6); $('lon').value = pmCoord[1].toFixed(6);
+  showGpsWarn(false);
   $('pk').style.display = 'none';
   log('\ud83d\udccd Koordinat dari peta: ' + $('lat').value + ', ' + $('lon').value);
 };
