@@ -131,7 +131,7 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/heic2any/0.0.4/heic2any.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const DEFAULT_LAT = -8.218427, DEFAULT_LON = 112.913042, DEFAULT_BASE = 'Esri Satelit', DEFAULT_BY = 'GPS Map Camera';
+const DEFAULT_BASE = 'Esri Satelit', DEFAULT_BY = 'GPS Map Camera';
 const BASEMAPS = {
   'Google Satelit': { url: 'https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', max: 20, attr: 'Imagery \u00a9 Google', label: 'Google' },
   'OpenStreetMap': { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19, attr: '\u00a9 OpenStreetMap contributors', label: '\u00a9 OpenStreetMap contributors' },
@@ -209,7 +209,7 @@ async function loadPhoto(f, fromCam) {
   log('\u2705 Foto berhasil diunggah: ' + f.name);
   setBusy(false);
   await readMeta(f);
-  fillFromMeta();
+  fillFromMeta(true);
   if (fromCam) await fillFromDevice();
   log("\u27a1\ufe0f Periksa tanggal/jam & koordinat, lalu klik 'Proses'.");
 }
@@ -222,21 +222,32 @@ async function readMeta(f) {
     const m = s && String(s).match(/(\d{4}):(\d\d):(\d\d)[ T](\d\d):(\d\d)/);
     if (m) meta.dt = { d: m[1] + '-' + m[2] + '-' + m[3], t: m[4] + ':' + m[5] };
   } catch (e) {}
+  const okGps = (a, b) => isFinite(a) && isFinite(b) && Math.abs(a) <= 90 && Math.abs(b) <= 180 && !(a === 0 && b === 0);
   try {
     const g = await exifr.gps(f);
-    if (g && isFinite(g.latitude) && isFinite(g.longitude) && !(g.latitude === 0 && g.longitude === 0)) {
-      meta.lat = g.latitude; meta.lon = g.longitude;
-    }
+    if (g && okGps(g.latitude, g.longitude)) { meta.lat = g.latitude; meta.lon = g.longitude; }
   } catch (e) {}
+  if (meta.lat == null) {   // cadangan: baca tag GPS mentah (derajat-menit-detik)
+    try {
+      const t = await exifr.parse(f, { gps: true, tiff: true, exif: false, mergeOutput: true, translateValues: false, reviveValues: false });
+      const dms = v => Array.isArray(v) && v.length >= 2 ? v[0] + v[1] / 60 + (v[2] || 0) / 3600 : NaN;
+      if (t) {
+        let la = isFinite(t.latitude) ? t.latitude : dms(t.GPSLatitude), lo = isFinite(t.longitude) ? t.longitude : dms(t.GPSLongitude);
+        if (!isFinite(t.latitude) && /^S/i.test(t.GPSLatitudeRef || '')) la = -la;
+        if (!isFinite(t.longitude) && /^W/i.test(t.GPSLongitudeRef || '')) lo = -lo;
+        if (okGps(la, lo)) { meta.lat = la; meta.lon = lo; }
+      }
+    } catch (e) {}
+  }
 }
-function fillFromMeta() {
+function fillFromMeta(clear) {
   if (meta.dt) { $('date').value = meta.dt.d; $('time').value = meta.dt.t; log('Tanggal/jam dari foto: ' + meta.dt.d + ' ' + meta.dt.t); }
   else log('\u2139\ufe0f Foto tidak punya data tanggal pengambilan (EXIF). Isi tanggal/jam manual.');
   if (meta.lat != null) {
     $('lat').value = meta.lat.toFixed(6); $('lon').value = meta.lon.toFixed(6);
     log('Koordinat dari foto: ' + meta.lat.toFixed(6) + ', ' + meta.lon.toFixed(6));
   } else {
-    $('lat').value = ''; $('lon').value = '';
+    if (clear) { $('lat').value = ''; $('lon').value = ''; }   // hanya saat foto baru dimuat
     log('\u2139\ufe0f Foto tidak punya data GPS (EXIF). Isi Lat/Long manual jika perlu.');
     if (!meta.dt) log('   (Foto dari WhatsApp/media sosial biasanya sudah kehilangan EXIF.)');
   }
@@ -272,7 +283,11 @@ async function fillFromDevice() {
   }
 }
 
-$('btnExif').onclick = () => { if (!bmp) { alert('Harap unggah foto terlebih dahulu!'); return; } fillFromMeta(); };
+$('btnExif').onclick = () => {
+  if (!bmp) { alert('Harap unggah foto terlebih dahulu!'); return; }
+  fillFromMeta(false);   // kolom yang sudah terisi tidak dihapus bila EXIF tidak punya GPS
+  if (meta.lat == null) alert('Foto ini tidak punya koordinat GPS di EXIF.\nIsi Lat/Long manual, atau pakai "Pilih di peta".');
+};
 
 // ---------- Geocoding ----------
 async function addressInfo(lat, lon) {
@@ -286,7 +301,7 @@ async function addressInfo(lat, lon) {
       return [title, d.display_name];
     }
   } catch (e) { log('\u26a0\ufe0f Catatan Geocoding: ' + e.message); }
-  return ['Kabupaten Lumajang,Jawa Timur,Indonesia', 'Jalan Evakuasi Desa, Pronojiwo, Kabupaten Lumajang, Jawa Timur 65145, Indonesia'];
+  return ['Alamat tidak tersedia', ''];   // geocoding gagal: jangan memakai alamat tebakan
 }
 
 // ---------- Logo watermark basemap (Google / Esri) ----------
@@ -514,11 +529,14 @@ $('btnGo').onclick = async () => {
   if ((lat === null) !== (lon === null)) { alert('Isi Lat dan Long bersamaan, atau kosongkan keduanya.'); return; }
   if (Number.isNaN(lat) || Number.isNaN(lon)) { alert('Lat/Long harus berupa angka, mis. -8.181217'); return; }
   if (lat !== null && (Math.abs(lat) > 90 || Math.abs(lon) > 180)) { alert('Lat harus -90..90 dan Long -180..180.'); return; }
-  let gpsReal = true;
+  const gpsReal = true;
   if (lat === null) {
     if (meta.lat != null) { lat = meta.lat; lon = meta.lon; }
-    else { lat = DEFAULT_LAT; lon = DEFAULT_LON; gpsReal = false;
-           log('\u26a0\ufe0f GPS tidak ditemukan. Lokasi default hanya dipakai untuk tampilan; GPS tidak ditulis ke EXIF.'); }
+    else {
+      alert('Koordinat belum ada.\nIsi Lat/Long, klik "Ambil dari foto" (EXIF), atau pakai "Pilih di peta".');
+      log('\u26a0\ufe0f Koordinat belum diisi. Proses dibatalkan.');
+      return;
+    }
   }
   const by = $('by').value.trim() || DEFAULT_BY, basemap = $('base').value;
   setBusy(true); result = null;
@@ -592,7 +610,7 @@ $('btnPick').onclick = () => {
   pm.invalidateSize();
   pkBase();
   if (has) { pm.setView([lat, lon], 17); pkPlace(lat, lon); }
-  else if (!pmPin) pm.setView([DEFAULT_LAT, DEFAULT_LON], 12);
+  else if (!pmPin) pm.setView([-2.5, 118], 5);   // tampilan awal seluruh Indonesia
 };
 $('pkbase').onchange = pkBase;
 $('pkcancel').onclick = () => { $('pk').style.display = 'none'; };
