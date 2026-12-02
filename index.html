@@ -84,7 +84,10 @@
       </div>
       <div id="gpswarn" role="alert">
         <b>&#9888;&#65039; Foto tidak punya data GPS (EXIF)</b>
-        Koordinat tidak bisa dibaca dari foto ini. Tentukan lokasi secara manual:
+        Koordinat tidak bisa dibaca dari foto ini.
+        <div id="gpswarnInfo" style="margin-top:6px;font-size:13px"></div>
+        <div id="gpswarnTip" style="margin-top:6px;font-size:13px"></div>
+        Tentukan lokasi secara manual:
         <div><button id="btnWarnPick" type="button">&#128205; Pilih di peta</button></div>
       </div>
       <div class="row" style="margin-top:8px">
@@ -177,8 +180,8 @@ Object.keys(BASEMAPS).forEach(k => { $('base').add(new Option(k, k)); $('pkbase'
 $('base').value = DEFAULT_BASE;
 
 // ---------- Unggah foto ----------
-$('btnUp').onclick = () => $('file').click();
-$('file').onchange = async e => { const f = e.target.files[0]; try { if (f) await loadPhoto(f); } finally { e.target.value = ''; } };
+$('btnUp').onclick = () => { $('file').value = ''; $('file').click(); };
+$('file').onchange = e => { if (e.target.files[0]) loadPhoto(e.target.files[0]); };
 ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('over'); }));
 ['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('over'); }));
 document.addEventListener('drop', e => {
@@ -202,14 +205,20 @@ async function decode(f) {
   throw new Error('format tidak didukung');
 }
 
-async function loadPhoto(f, fromCam) {
+let lastFromCam = false;
+async function loadPhoto(f0, fromCam) {
   if (busy) return;
+  lastFromCam = !!fromCam;
+  let f = f0;
+  try {   // salin ke memori SEGERA: file dari kamera HP bisa tidak terbaca lagi setelah ditunda
+    f = new File([await f0.arrayBuffer()], f0.name || 'foto.jpg', { type: f0.type, lastModified: f0.lastModified });
+  } catch (e) {
+    setInfo('\u274c Foto tidak bisa dibaca: ' + (e.message || e), false);
+    log('\u274c Gagal membaca file foto: ' + (e.message || e));
+    return;
+  }
   result = null; bmp = null;
   $('btnDl').disabled = true; $('btnShare').hidden = true;
-  // Berkas dari kamera HP bisa berupa file sementara; baca utuh sekali lalu pakai salinan di memori.
-  let buf = null;
-  try { buf = await readBuf(f); } catch (e) { log('\u26a0\ufe0f Gagal membaca berkas utuh: ' + (e && e.message || e)); }
-  if (buf) f = new File([buf], f.name || 'foto.jpg', { type: f.type || '', lastModified: f.lastModified });
   try { bmp = await decode(f); }
   catch (e) {
     file = null; setBusy(false);
@@ -221,95 +230,74 @@ async function loadPhoto(f, fromCam) {
   setInfo('\u2705 Foto berhasil diunggah:\n' + f.name + '\n(' + Math.round(f.size / 1024) + ' KB, ' + bmp.width + 'x' + bmp.height + ' px)', true);
   log('\u2705 Foto berhasil diunggah: ' + f.name);
   setBusy(false);
-  await readMeta(f, buf);
+  await readMeta(f);
   fillFromMeta(true);
   if (fromCam) await fillFromDevice();
   log("\u27a1\ufe0f Periksa tanggal/jam & koordinat, lalu klik 'Proses'.");
 }
 
-async function readBuf(f) {
-  if (f.arrayBuffer) return await f.arrayBuffer();
-  return await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error || new Error('FileReader gagal')); r.readAsArrayBuffer(f); });
-}
+async function readMeta(f) {
+  meta = { dt: null, lat: null, lon: null, info: '' };
+  const okGps = (a, b) => isFinite(a) && isFinite(b) && Math.abs(a) <= 90 && Math.abs(b) <= 180 && !(a === 0 && b === 0);
+  const dms = v => Array.isArray(v) && v.length >= 2 ? v[0] + v[1] / 60 + (v[2] || 0) / 3600 : NaN;
+  const setDt = str => {
+    const m = str && String(str).match(/(\d{4}):(\d\d):(\d\d)[ T](\d\d):(\d\d)/);
+    if (m && !meta.dt) meta.dt = { d: m[1] + '-' + m[2] + '-' + m[3], t: m[4] + ':' + m[5] };
+  };
+  let make = '', err = '', nTags = 0, hasGpsTag = false;
 
-// Pembaca EXIF cadangan (JPEG) bila exifr gagal / tidak menemukan apa pun.
-function miniExif(buf) {
-  const out = { has: false, gpsIfd: false, dt: null, lat: null, lon: null };
+  // (1) exifr: baca semua tag TIFF/EXIF/GPS
   try {
-    const v = new DataView(buf);
-    if (v.getUint16(0) !== 0xFFD8) return out;
-    let p = 2;
-    while (p + 4 < v.byteLength) {
-      if (v.getUint8(p) !== 0xFF) break;
-      const mk = v.getUint8(p + 1);
-      if (mk === 0xFF) { p++; continue; }
-      if (mk === 0xDA || mk === 0xD9) break;
-      const len = v.getUint16(p + 2);
-      if (mk === 0xE1 && v.getUint32(p + 4) === 0x45786966) {
-        const t = p + 10, le = v.getUint16(t) === 0x4949;
-        const u16 = o => v.getUint16(t + o, le), u32 = o => v.getUint32(t + o, le);
-        const ifd = o => { const r = {}, n = u16(o); for (let i = 0; i < n; i++) { const e = o + 2 + i * 12; r[u16(e)] = { n: u32(e + 4), v: e + 8 }; } return r; };
-        const str = en => { const o = en.n > 4 ? u32(en.v) : en.v; let x = ''; for (let i = 0; i < en.n - 1; i++) x += String.fromCharCode(v.getUint8(t + o + i)); return x; };
-        const rat = en => { const o = u32(en.v), a = []; for (let i = 0; i < en.n; i++) { const d = u32(o + i * 8 + 4); a.push(d ? u32(o + i * 8) / d : 0); } return a; };
-        const i0 = ifd(u32(4));
-        out.has = true;
-        let x = null;
-        if (i0[0x8769]) { const ex = ifd(u32(i0[0x8769].v)); const e = ex[0x9003] || ex[0x9004]; if (e) x = str(e); }
-        if (!x && i0[0x0132]) x = str(i0[0x0132]);
-        const m = x && x.match(/(\d{4}):(\d\d):(\d\d)[ T](\d\d):(\d\d)/);
-        if (m && +m[1] >= 1990) out.dt = { d: m[1] + '-' + m[2] + '-' + m[3], t: m[4] + ':' + m[5] };
-        if (i0[0x8825]) {
-          out.gpsIfd = true;
-          const g = ifd(u32(i0[0x8825].v));
-          if (g[2] && g[4]) {
-            const dms = a => a[0] + a[1] / 60 + (a[2] || 0) / 3600;
-            let la = dms(rat(g[2])), lo = dms(rat(g[4]));
-            if (g[1] && /^S/i.test(str(g[1]))) la = -la;
-            if (g[3] && /^W/i.test(str(g[3]))) lo = -lo;
-            out.lat = la; out.lon = lo;
-          }
-        }
-        return out;
-      }
-      p += 2 + len;
+    const t = await exifr.parse(f, { tiff: true, exif: true, gps: true, xmp: false, icc: false, iptc: false, jfif: false, ihdr: false,
+                                     mergeOutput: true, translateValues: false, reviveValues: false });
+    if (t) {
+      nTags = Object.keys(t).length;
+      make = [t.Make, t.Model].filter(Boolean).join(' ').trim();
+      setDt(t.DateTimeOriginal || t.CreateDate || t.ModifyDate);
+      hasGpsTag = t.GPSLatitude != null || t.latitude != null;
+      let la = isFinite(t.latitude) ? t.latitude : dms(t.GPSLatitude), lo = isFinite(t.longitude) ? t.longitude : dms(t.GPSLongitude);
+      if (!isFinite(t.latitude) && /^S/i.test(t.GPSLatitudeRef || '')) la = -la;
+      if (!isFinite(t.longitude) && /^W/i.test(t.GPSLongitudeRef || '')) lo = -lo;
+      if (okGps(la, lo)) { meta.lat = la; meta.lon = lo; }
     }
-  } catch (e) {}
-  return out;
-}
+  } catch (e) { err = e.message || String(e); }
 
-async function readMeta(f, buf) {
-  const src = buf || f;
-  meta = { dt: null, lat: null, lon: null, exif: false, gpsTag: false };
-  const okGps = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a) <= 90 && Math.abs(b) <= 180 && !(a === 0 && b === 0);
-  const okDt = x => { const m = x && String(x).match(/(\d{4}):(\d\d):(\d\d)[ T](\d\d):(\d\d)/); return m && +m[1] >= 1990 ? { d: m[1] + '-' + m[2] + '-' + m[3], t: m[4] + ':' + m[5] } : null; };
-  let all = null;
-  try { all = await exifr.parse(src, { tiff: true, exif: true, gps: true, mergeOutput: true, translateValues: false, reviveValues: false }); }
-  catch (e) { log('\u2139\ufe0f exifr: ' + (e && e.message || e)); }
-  if (all && typeof all === 'object') {
-    meta.exif = Object.keys(all).length > 0;
-    meta.dt = okDt(all.DateTimeOriginal || all.CreateDate || all.ModifyDate);
-    meta.gpsTag = all.GPSLatitude != null || all.GPSLatitudeRef != null || all.latitude != null;
-    const dms = a => Array.isArray(a) && a.length >= 2 ? a[0] + a[1] / 60 + (a[2] || 0) / 3600 : NaN;
-    let la = Number.isFinite(all.latitude) ? all.latitude : dms(all.GPSLatitude);
-    let lo = Number.isFinite(all.longitude) ? all.longitude : dms(all.GPSLongitude);
-    if (!Number.isFinite(all.latitude) && /^S/i.test(all.GPSLatitudeRef || '')) la = -la;
-    if (!Number.isFinite(all.longitude) && /^W/i.test(all.GPSLongitudeRef || '')) lo = -lo;
-    if (okGps(la, lo)) { meta.lat = la; meta.lon = lo; }
-  }
+  // (2) exifr.gps (pembaca GPS khusus)
   if (meta.lat == null) {
-    try { const g = await exifr.gps(src); if (g && okGps(g.latitude, g.longitude)) { meta.lat = g.latitude; meta.lon = g.longitude; } } catch (e) {}
+    try { const g = await exifr.gps(f); if (g && okGps(g.latitude, g.longitude)) { meta.lat = g.latitude; meta.lon = g.longitude; } } catch (e) { err = err || (e.message || String(e)); }
   }
-  if ((meta.dt == null || meta.lat == null) && buf) {   // cadangan: parser JPEG mandiri
-    const m = miniExif(buf);
-    if (m.has) meta.exif = true;
-    if (m.gpsIfd) meta.gpsTag = true;
-    if (meta.dt == null) meta.dt = m.dt;
-    if (meta.lat == null && okGps(m.lat, m.lon)) { meta.lat = m.lat; meta.lon = m.lon; }
+
+  // (3) cadangan independen: piexifjs (khusus JPEG)
+  if ((meta.lat == null || !meta.dt) && window.piexif && /jpe?g/i.test((f.type || '') + ' ' + (f.name || ''))) {
+    try {
+      const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(f); });
+      const ex = piexif.load(url), G = ex.GPS || {}, I = piexif.GPSIFD;
+      const rat = a => Array.isArray(a) && a.length >= 2 ? a.map(x => x[1] ? x[0] / x[1] : NaN) : null;
+      const la0 = dms(rat(G[I.GPSLatitude])), lo0 = dms(rat(G[I.GPSLongitude]));
+      if (G[I.GPSLatitude]) hasGpsTag = true;
+      if (meta.lat == null) {
+        const la = String(G[I.GPSLatitudeRef] || '').toUpperCase().startsWith('S') ? -la0 : la0;
+        const lo = String(G[I.GPSLongitudeRef] || '').toUpperCase().startsWith('W') ? -lo0 : lo0;
+        if (okGps(la, lo)) { meta.lat = la; meta.lon = lo; }
+      }
+      setDt((ex.Exif || {})[piexif.ExifIFD.DateTimeOriginal] || (ex['0th'] || {})[piexif.ImageIFD.DateTime]);
+      if (!make) make = [(ex['0th'] || {})[piexif.ImageIFD.Make], (ex['0th'] || {})[piexif.ImageIFD.Model]].filter(Boolean).join(' ').trim();
+      if (!nTags) nTags = Object.keys(ex['0th'] || {}).length + Object.keys(ex.Exif || {}).length + Object.keys(G).length;
+    } catch (e) { /* bukan EXIF JPEG yang valid */ }
   }
-  log('\u2139\ufe0f ' + (f.type || 'tipe ?') + ', ' + (f.size / 1048576).toFixed(1) + ' MB \u2014 EXIF: ' + (meta.exif ? 'ada' : 'tidak ada') +
-      ', tanggal: ' + (meta.dt ? 'ada' : 'tidak ada') + ', GPS: ' + (meta.lat != null ? 'ada' : meta.gpsTag ? 'tag kosong' : 'tidak ada'));
+
+  meta.info = nTags
+    ? 'EXIF ditemukan' + (make ? ' (' + make + ')' : '') + ', GPS: ' + (meta.lat != null ? 'ada' : (hasGpsTag ? 'ada tetapi tidak valid' : 'tidak ada'))
+    : 'Tidak ada data EXIF sama sekali di file ini' + (err ? ' (galat baca: ' + err + ')' : '');
+  log('\u{1F50D} ' + meta.info + ' | ' + (f.type || 'tipe ?') + ', ' + Math.round(f.size / 1024) + ' KB');
 }
 function showGpsWarn(on, scroll) {
+  if (on) {
+    $('gpswarnInfo').textContent = meta.info || '';
+    $('gpswarnTip').textContent = lastFromCam
+      ? 'Foto dari kamera lewat browser sering kehilangan lokasi. Pastikan di aplikasi Kamera HP opsi "Tag lokasi / Simpan lokasi" aktif dan izin Lokasi untuk aplikasi Kamera diizinkan. Di iPhone, Safari biasanya menghapus lokasi foto.'
+      : '';
+  }
   $('gpswarn').style.display = on ? 'block' : 'none';
   if (on && scroll) $('gpswarn').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
@@ -318,7 +306,7 @@ $('btnWarnPick').onclick = () => $('btnPick').click();
 
 function fillFromMeta(clear) {
   if (meta.dt) { $('date').value = meta.dt.d; $('time').value = meta.dt.t; log('Tanggal/jam dari foto: ' + meta.dt.d + ' ' + meta.dt.t); }
-  else log('\u2139\ufe0f Tanggal pengambilan tidak ditemukan di foto. Isi tanggal/jam manual.');
+  else log('\u2139\ufe0f Foto tidak punya data tanggal pengambilan (EXIF). Isi tanggal/jam manual.');
   if (meta.lat != null) {
     $('lat').value = meta.lat.toFixed(6); $('lon').value = meta.lon.toFixed(6);
     log('Koordinat dari foto: ' + meta.lat.toFixed(6) + ', ' + meta.lon.toFixed(6));
@@ -326,9 +314,8 @@ function fillFromMeta(clear) {
   } else {
     showGpsWarn(true);
     if (clear) { $('lat').value = ''; $('lon').value = ''; }   // hanya saat foto baru dimuat
-    if (!meta.exif) log('\u26a0\ufe0f Berkas ini tidak memuat EXIF sama sekali: metadata sudah dibuang sebelum sampai ke halaman (WhatsApp/media sosial, atau browser/OS HP). Gunakan "Pilih di peta".');
-    else if (meta.gpsTag) log('\u26a0\ufe0f Tag GPS ada tetapi koordinatnya kosong/0,0 (kamera belum mendapat lokasi saat memotret). Gunakan "Pilih di peta".');
-    else log('\u26a0\ufe0f EXIF terbaca, tetapi tanpa GPS. iPhone/Safari membuang lokasi dari foto kamera web; di Android pastikan "Tag lokasi" di aplikasi Kamera aktif. Gunakan "Pilih di peta".');
+    log('\u26a0\ufe0f Foto tidak punya data GPS (EXIF). Gunakan "Pilih di peta" untuk menentukan lokasi.');
+    if (!meta.dt) log('   (Foto dari WhatsApp/media sosial biasanya sudah kehilangan EXIF.)');
   }
 }
 // ---------- Kamera (perangkat mobile) ----------
@@ -336,8 +323,8 @@ const isMobile = (window.matchMedia && matchMedia('(pointer: coarse)').matches) 
   /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
   (navigator.maxTouchPoints > 1 && /Mac/i.test(navigator.platform));
 if (isMobile) $('btnCam').hidden = false;
-$('btnCam').onclick = () => $('cam').click();
-$('cam').onchange = async e => { const f = e.target.files[0]; try { if (f) await loadPhoto(f, true); } finally { e.target.value = ''; } };
+$('btnCam').onclick = () => { $('cam').value = ''; $('cam').click(); };
+$('cam').onchange = e => { const f = e.target.files[0]; if (f) loadPhoto(f, true); };
 
 // Foto dari kamera browser kadang tanpa tanggal EXIF: pakai jam perangkat (waktu pengambilan foto).
 // Koordinat HANYA dari EXIF foto atau dari "Pilih di peta" (tidak diambil dari GPS perangkat).
