@@ -39,6 +39,8 @@
   #gpswarn b { display: block; margin-bottom: 4px; }
   #gpswarn button { margin-top: 8px; background: #c0392b; border-color: #c0392b; color: #fff; font-weight: 600; }
   #gpswarn button:hover:not(:disabled) { background: #a93226; }
+  #srcnote { margin-top: 8px; padding: 8px 10px; border: 1px solid #b7d4f5; background: #eaf3fe; color: #174a86; border-radius: 6px; font-size: 13px; word-break: break-word; }
+  #srcnote button { display: block; margin-top: 6px; }
   .stack { display: flex; flex-direction: column; gap: 14px; }
   /* pemilih peta */
   #pk { position: fixed; inset: 0; z-index: 3000; background: #fff; display: none; flex-direction: column;
@@ -81,6 +83,10 @@
       <div class="row">
         <div><label for="lat">Lat</label><input id="lat" type="text" inputmode="decimal" placeholder="dari EXIF / peta"></div>
         <div><label for="lon">Long</label><input id="lon" type="text" inputmode="decimal" placeholder="dari EXIF / peta"></div>
+      </div>
+      <div id="srcnote" hidden>
+        <span id="srcnoteTxt"></span>
+        <button id="btnRestore" type="button">Pakai kembali koordinat kamera</button>
       </div>
       <div id="gpswarn" role="alert">
         <b>&#9888;&#65039; Foto tidak punya data GPS (EXIF)</b>
@@ -131,6 +137,7 @@
     <div id="pkc">Ketuk peta untuk menaruh pin (pin bisa diseret).</div>
     <div class="row">
       <button id="pkcancel">Batal</button>
+      <button id="pkorigin" type="button" hidden>Titik kamera</button>
       <button id="pkok" class="primary" disabled>Gunakan koordinat ini</button>
     </div>
     <div id="pkattr"></div>
@@ -206,6 +213,33 @@ async function decode(f) {
 }
 
 let lastFromCam = false;
+let origin = null;     // koordinat & waktu asal foto (EXIF / GPS perangkat); disimpan terpisah dari kolom isian dan tidak ditimpa pilihan peta
+let coordSrc = '';     // sumber isi kolom Lat/Long saat ini: exif | device | map | manual
+const SRC_NAME = { exif: 'EXIF foto', device: 'GPS perangkat', map: 'pilihan di peta', manual: 'ketikan manual' };
+function updateSrcNote() {
+  const box = $('srcnote');
+  if (!origin || origin.lat == null) { box.hidden = true; return; }
+  const filled = $('lat').value.trim() !== '' && $('lon').value.trim() !== '';
+  const inUse = filled && coordSrc === origin.src;
+  let t = 'Koordinat kamera tersimpan (' + SRC_NAME[origin.src] + '): ' + origin.lat.toFixed(6) + ', ' + origin.lon.toFixed(6);
+  if (origin.acc) t += ' (\u00b1' + Math.round(origin.acc) + ' m)';
+  t += inUse ? ' \u2014 sedang dipakai.' : (filled && coordSrc ? '. Lat/Long saat ini dari ' + SRC_NAME[coordSrc] + '.' : '.');
+  $('srcnoteTxt').textContent = t;
+  $('btnRestore').hidden = inUse;
+  box.hidden = false;
+}
+function restoreOrigin() {
+  if (!origin) return false;
+  if (origin.dt) { $('date').value = origin.dt.d; $('time').value = origin.dt.t; }
+  if (origin.lat != null) {
+    $('lat').value = origin.lat.toFixed(6); $('lon').value = origin.lon.toFixed(6);
+    coordSrc = origin.src;
+    showGpsWarn(false);
+    log('\u21a9\ufe0f Koordinat kamera (' + SRC_NAME[origin.src] + ') dipakai kembali: ' + origin.lat.toFixed(6) + ', ' + origin.lon.toFixed(6));
+  }
+  updateSrcNote();
+  return true;
+}
 async function loadPhoto(f0, fromCam) {
   if (busy) return;
   lastFromCam = !!fromCam;
@@ -217,7 +251,7 @@ async function loadPhoto(f0, fromCam) {
     log('\u274c Gagal membaca file foto: ' + (e.message || e));
     return;
   }
-  result = null; bmp = null;
+  result = null; bmp = null; origin = null; coordSrc = ''; updateSrcNote();
   $('btnDl').disabled = true; $('btnShare').hidden = true;
   try { bmp = await decode(f); }
   catch (e) {
@@ -232,6 +266,8 @@ async function loadPhoto(f0, fromCam) {
   setBusy(false);
   await readMeta(f);
   fillFromMeta(true);
+  origin = (meta.lat != null || meta.dt) ? { lat: meta.lat, lon: meta.lon, dt: meta.dt, src: 'exif' } : null;
+  updateSrcNote();
   if (fromCam) await fillFromDevice();
   log("\u27a1\ufe0f Periksa tanggal/jam & koordinat, lalu klik 'Proses'.");
 }
@@ -302,13 +338,14 @@ function showGpsWarn(on, scroll) {
   if (on && scroll) $('gpswarn').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 $('btnWarnPick').onclick = () => $('btnPick').click();
-['lat', 'lon'].forEach(id => $(id).addEventListener('input', () => { if ($('lat').value.trim() && $('lon').value.trim()) showGpsWarn(false); }));
+['lat', 'lon'].forEach(id => $(id).addEventListener('input', () => { coordSrc = 'manual'; updateSrcNote(); if ($('lat').value.trim() && $('lon').value.trim()) showGpsWarn(false); }));
 
 function fillFromMeta(clear) {
   if (meta.dt) { $('date').value = meta.dt.d; $('time').value = meta.dt.t; log('Tanggal/jam dari foto: ' + meta.dt.d + ' ' + meta.dt.t); }
   else log('\u2139\ufe0f Foto tidak punya data tanggal pengambilan (EXIF). Isi tanggal/jam manual.');
   if (meta.lat != null) {
     $('lat').value = meta.lat.toFixed(6); $('lon').value = meta.lon.toFixed(6);
+    coordSrc = 'exif';
     log('Koordinat dari foto: ' + meta.lat.toFixed(6) + ', ' + meta.lon.toFixed(6));
     showGpsWarn(false);
   } else {
@@ -344,30 +381,40 @@ $('cam').onchange = e => { const f = e.target.files[0]; if (f) loadPhoto(f, true
 async function fillFromDevice() {
   if (meta.dt == null) {
     const n = new Date(), p = v => String(v).padStart(2, '0');
-    $('date').value = n.getFullYear() + '-' + p(n.getMonth() + 1) + '-' + p(n.getDate());
-    $('time').value = p(n.getHours()) + ':' + p(n.getMinutes());
+    const d = n.getFullYear() + '-' + p(n.getMonth() + 1) + '-' + p(n.getDate()), t = p(n.getHours()) + ':' + p(n.getMinutes());
+    $('date').value = d; $('time').value = t;
+    origin = Object.assign(origin || {}, { dt: { d, t } });
     log('Tanggal/jam diisi dari jam perangkat.');
   }
-  const hasManual = $('lat').value.trim() && $('lon').value.trim();
-  if (meta.lat == null && !hasManual && camFixPromise) {
+  if (meta.lat == null && camFixPromise) {
     if (!camFix) log('\u23f3 Menunggu lokasi perangkat...');
     const fx = await camFixPromise;
     if (fx && Date.now() - fx.t <= 10 * 60 * 1000) {
-      $('lat').value = fx.lat.toFixed(6); $('lon').value = fx.lon.toFixed(6);
-      showGpsWarn(false);
-      log('\u{1F4CD} Koordinat dari GPS perangkat saat tombol kamera ditekan: ' + fx.lat.toFixed(6) + ', ' + fx.lon.toFixed(6) + ' (akurasi \u00b1' + Math.round(fx.acc) + ' m).');
-      if (fx.acc > 100) log('\u26a0\ufe0f Akurasi rendah (>100 m). Periksa lewat "Pilih di peta" bila perlu.');
+      // selalu simpan sebagai koordinat kamera, walaupun kolom Lat/Long sudah diisi dari peta selama menunggu
+      origin = Object.assign(origin || {}, { lat: fx.lat, lon: fx.lon, src: 'device', acc: fx.acc });
+      if (!($('lat').value.trim() && $('lon').value.trim())) {
+        $('lat').value = fx.lat.toFixed(6); $('lon').value = fx.lon.toFixed(6);
+        coordSrc = 'device';
+        showGpsWarn(false);
+        log('\u{1F4CD} Koordinat dari GPS perangkat saat tombol kamera ditekan: ' + fx.lat.toFixed(6) + ', ' + fx.lon.toFixed(6) + ' (akurasi \u00b1' + Math.round(fx.acc) + ' m).');
+        if (fx.acc > 100) log('\u26a0\ufe0f Akurasi rendah (>100 m). Periksa lewat "Pilih di peta" bila perlu.');
+      } else {
+        log('\u{1F4CD} GPS perangkat disimpan (' + fx.lat.toFixed(6) + ', ' + fx.lon.toFixed(6) + '). Kolom Lat/Long sudah terisi, tidak ditimpa.');
+      }
     } else if (fx) {
       log('\u26a0\ufe0f Lokasi perangkat sudah lebih dari 10 menit, tidak dipakai. Gunakan "Pilih di peta".');
     }
   }
+  updateSrcNote();
 }
 
 $('btnExif').onclick = () => {
   if (!bmp) { alert('Harap unggah foto terlebih dahulu!'); return; }
+  if (origin && origin.lat != null) { restoreOrigin(); return; }   // koordinat kamera (EXIF atau GPS perangkat) yang tersimpan
   fillFromMeta(false);   // kolom yang sudah terisi tidak dihapus bila EXIF tidak punya GPS
   if (meta.lat == null) showGpsWarn(true, true);
 };
+$('btnRestore').onclick = restoreOrigin;
 
 // ---------- Geocoding ----------
 async function addressInfo(lat, lon) {
@@ -657,7 +704,7 @@ $('btnShare').onclick = async () => {
 };
 
 // ---------- Pemilih lokasi (push pin) ----------
-let pm = null, pmBase = null, pmPin = null, pmCoord = null;
+let pm = null, pmBase = null, pmPin = null, pmCoord = null, pmOrigin = null;
 const pinIco = L.divIcon({
   className: '', iconSize: [30, 40], iconAnchor: [15, 39],
   html: '<svg width="30" height="40" viewBox="0 0 36 48"><path d="M18 46C14 40 3 30 3 17A15 15 0 0 1 33 17C33 30 22 40 18 46Z" fill="#e5383b" stroke="#fff" stroke-width="2.2"/><circle cx="18" cy="17" r="6" fill="#fff"/></svg>'
@@ -667,6 +714,12 @@ function pkBase() {
   if (pmBase) pm.removeLayer(pmBase);
   pmBase = L.tileLayer(B.url, { maxNativeZoom: B.max, maxZoom: 22 }).addTo(pm);
   $('pkattr').textContent = B.attr;
+}
+function pkOriginMarker() {
+  if (pmOrigin) { pm.removeLayer(pmOrigin); pmOrigin = null; }
+  if (origin && origin.lat != null) {
+    pmOrigin = L.circleMarker([origin.lat, origin.lon], { radius: 8, color: '#fff', weight: 2.5, fillColor: '#1a73e8', fillOpacity: 1, interactive: false }).addTo(pm);
+  }
 }
 function pkPlace(lat, lon) {
   pmCoord = [lat, lon];
@@ -689,14 +742,20 @@ $('btnPick').onclick = () => {
   }
   pm.invalidateSize();
   pkBase();
+  pkOriginMarker();
+  $('pkorigin').hidden = !(origin && origin.lat != null);
   if (has) { pm.setView([lat, lon], 17); pkPlace(lat, lon); }
+  else if (origin && origin.lat != null) pm.setView([origin.lat, origin.lon], 17);
   else if (!pmPin) pm.setView([-2.5, 118], 5);   // tampilan awal seluruh Indonesia
 };
 $('pkbase').onchange = pkBase;
 $('pkcancel').onclick = () => { $('pk').style.display = 'none'; };
+$('pkorigin').onclick = () => { if (origin && origin.lat != null) { pm.setView([origin.lat, origin.lon], 18); pkPlace(origin.lat, origin.lon); } };
 $('pkok').onclick = () => {
   if (!pmCoord) return;
   $('lat').value = pmCoord[0].toFixed(6); $('lon').value = pmCoord[1].toFixed(6);
+  coordSrc = (origin && origin.lat != null && pmCoord[0] === origin.lat && pmCoord[1] === origin.lon) ? origin.src : 'map';
+  updateSrcNote();
   showGpsWarn(false);
   $('pk').style.display = 'none';
   log('\ud83d\udccd Koordinat dari peta: ' + $('lat').value + ', ' + $('lon').value);
