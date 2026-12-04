@@ -84,6 +84,9 @@
         <div><label for="lat">Lat</label><input id="lat" type="text" inputmode="decimal" placeholder="dari EXIF / peta"></div>
         <div><label for="lon">Long</label><input id="lon" type="text" inputmode="decimal" placeholder="dari EXIF / peta"></div>
       </div>
+      <div class="row" style="margin-top:8px">
+        <div><label for="dir">Arah kamera (&deg;, 0 = utara)</label><input id="dir" type="text" inputmode="decimal" placeholder="dari EXIF / kosong = 260"></div>
+      </div>
       <div id="srcnote" hidden>
         <span id="srcnoteTxt"></span>
         <button id="btnRestore" type="button">Pakai kembali koordinat kamera</button>
@@ -231,6 +234,7 @@ function updateSrcNote() {
 function restoreOrigin() {
   if (!origin) return false;
   if (origin.dt) { $('date').value = origin.dt.d; $('time').value = origin.dt.t; }
+  if (origin.dir != null) $('dir').value = origin.dir.toFixed(1);
   if (origin.lat != null) {
     $('lat').value = origin.lat.toFixed(6); $('lon').value = origin.lon.toFixed(6);
     coordSrc = origin.src;
@@ -266,7 +270,7 @@ async function loadPhoto(f0, fromCam) {
   setBusy(false);
   await readMeta(f);
   fillFromMeta(true);
-  origin = (meta.lat != null || meta.dt) ? { lat: meta.lat, lon: meta.lon, dt: meta.dt, src: 'exif' } : null;
+  origin = (meta.lat != null || meta.dt || meta.dir != null) ? { lat: meta.lat, lon: meta.lon, dt: meta.dt, dir: meta.dir, src: 'exif' } : null;
   updateSrcNote();
   if (fromCam) await fillFromDevice();
   log("\u27a1\ufe0f Periksa tanggal/jam & koordinat, lalu klik 'Proses'.");
@@ -281,6 +285,8 @@ async function readMeta(f) {
     if (m && !meta.dt) meta.dt = { d: m[1] + '-' + m[2] + '-' + m[3], t: m[4] + ':' + m[5] };
   };
   let make = '', err = '', nTags = 0, hasGpsTag = false;
+  const okDir = v => isFinite(v) && v >= 0 && v <= 360;
+  meta.dir = null;
 
   // (1) exifr: baca semua tag TIFF/EXIF/GPS
   try {
@@ -291,6 +297,7 @@ async function readMeta(f) {
       make = [t.Make, t.Model].filter(Boolean).join(' ').trim();
       setDt(t.DateTimeOriginal || t.CreateDate || t.ModifyDate);
       hasGpsTag = t.GPSLatitude != null || t.latitude != null;
+      if (t.GPSImgDirection != null && okDir(+t.GPSImgDirection)) meta.dir = +t.GPSImgDirection % 360;
       let la = isFinite(t.latitude) ? t.latitude : dms(t.GPSLatitude), lo = isFinite(t.longitude) ? t.longitude : dms(t.GPSLongitude);
       if (!isFinite(t.latitude) && /^S/i.test(t.GPSLatitudeRef || '')) la = -la;
       if (!isFinite(t.longitude) && /^W/i.test(t.GPSLongitudeRef || '')) lo = -lo;
@@ -304,13 +311,17 @@ async function readMeta(f) {
   }
 
   // (3) cadangan independen: piexifjs (khusus JPEG)
-  if ((meta.lat == null || !meta.dt) && window.piexif && /jpe?g/i.test((f.type || '') + ' ' + (f.name || ''))) {
+  if ((meta.lat == null || !meta.dt || meta.dir == null) && window.piexif && /jpe?g/i.test((f.type || '') + ' ' + (f.name || ''))) {
     try {
       const url = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = () => no(r.error); r.readAsDataURL(f); });
       const ex = piexif.load(url), G = ex.GPS || {}, I = piexif.GPSIFD;
       const rat = a => Array.isArray(a) && a.length >= 2 ? a.map(x => x[1] ? x[0] / x[1] : NaN) : null;
       const la0 = dms(rat(G[I.GPSLatitude])), lo0 = dms(rat(G[I.GPSLongitude]));
       if (G[I.GPSLatitude]) hasGpsTag = true;
+      if (meta.dir == null && Array.isArray(G[I.GPSImgDirection]) && G[I.GPSImgDirection][1]) {
+        const dv = G[I.GPSImgDirection][0] / G[I.GPSImgDirection][1];
+        if (okDir(dv)) meta.dir = dv % 360;
+      }
       if (meta.lat == null) {
         const la = String(G[I.GPSLatitudeRef] || '').toUpperCase().startsWith('S') ? -la0 : la0;
         const lo = String(G[I.GPSLongitudeRef] || '').toUpperCase().startsWith('W') ? -lo0 : lo0;
@@ -323,7 +334,7 @@ async function readMeta(f) {
   }
 
   meta.info = nTags
-    ? 'EXIF ditemukan' + (make ? ' (' + make + ')' : '') + ', GPS: ' + (meta.lat != null ? 'ada' : (hasGpsTag ? 'ada tetapi tidak valid' : 'tidak ada'))
+    ? 'EXIF ditemukan' + (make ? ' (' + make + ')' : '') + ', GPS: ' + (meta.lat != null ? 'ada' : (hasGpsTag ? 'ada tetapi tidak valid' : 'tidak ada')) + ', arah kamera: ' + (meta.dir != null ? meta.dir.toFixed(1) + '\u00b0' : 'tidak ada')
     : 'Tidak ada data EXIF sama sekali di file ini' + (err ? ' (galat baca: ' + err + ')' : '');
   log('\u{1F50D} ' + meta.info + ' | ' + (f.type || 'tipe ?') + ', ' + Math.round(f.size / 1024) + ' KB');
 }
@@ -341,6 +352,8 @@ $('btnWarnPick').onclick = () => $('btnPick').click();
 ['lat', 'lon'].forEach(id => $(id).addEventListener('input', () => { coordSrc = 'manual'; updateSrcNote(); if ($('lat').value.trim() && $('lon').value.trim()) showGpsWarn(false); }));
 
 function fillFromMeta(clear) {
+  if (meta.dir != null) { $('dir').value = meta.dir.toFixed(1); log('Arah kamera dari foto: ' + meta.dir.toFixed(1) + '\u00b0'); }
+  else if (clear) { $('dir').value = ''; log('\u2139\ufe0f Foto tidak punya arah kamera (EXIF GPSImgDirection). Kerucut peta memakai arah bawaan 260\u00b0 atau isi kolom Arah manual.'); }
   if (meta.dt) { $('date').value = meta.dt.d; $('time').value = meta.dt.t; log('Tanggal/jam dari foto: ' + meta.dt.d + ' ' + meta.dt.t); }
   else log('\u2139\ufe0f Foto tidak punya data tanggal pengambilan (EXIF). Isi tanggal/jam manual.');
   if (meta.lat != null) {
@@ -473,7 +486,7 @@ function loadTile(url) {
     im.src = url;
   });
 }
-async function buildMap(lat, lon, w, h, zoom, scale, basemap) {
+async function buildMap(lat, lon, w, h, zoom, scale, basemap, heading) {
   await logosReady;
   const B = BASEMAPS[basemap];
   zoom = Math.min(zoom, B.max);
@@ -500,7 +513,8 @@ async function buildMap(lat, lon, w, h, zoom, scale, basemap) {
   // kerucut arah pandang
   g.fillStyle = 'rgba(50,110,255,0.59)';
   g.beginPath(); g.moveTo(cx, cy);
-  [260 - 28, 260 + 28].forEach(a => { const r = a * Math.PI / 180; g.lineTo(cx + L * Math.sin(r), cy - L * Math.cos(r)); });
+  const hd = (heading == null || !isFinite(heading)) ? 260 : heading;
+  [hd - 28, hd + 28].forEach(a => { const r = a * Math.PI / 180; g.lineTo(cx + L * Math.sin(r), cy - L * Math.cos(r)); });
   g.closePath(); g.fill();
   // pin merah
   const r = 11 * scale, hx = cx, hy = cy - 20 * scale;
@@ -566,7 +580,7 @@ function drawLogo(g, x, y, sz) {
   g.restore();
 }
 
-async function render(lat, lon, dt, by, basemap, gpsReal) {
+async function render(lat, lon, dt, by, basemap, gpsReal, heading) {
   const W = bmp.width, H = bmp.height;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
@@ -606,10 +620,10 @@ async function render(lat, lon, dt, by, basemap, gpsReal) {
   g.fillText('GPS Map Camera', ix + isz + I(12), iy + isz / 2);
 
   // peta mini
-  let bm = basemap, mp = await buildMap(lat, lon, mapW, bh, 17, s, bm);
+  let bm = basemap, mp = await buildMap(lat, lon, mapW, bh, 17, s, bm, heading);
   if (!mp.got && bm !== DEFAULT_BASE) {
     log('\u26a0\ufe0f Tile ' + bm + ' tidak bisa dimuat (diblokir browser/jaringan). Memakai ' + DEFAULT_BASE + '.');
-    bm = DEFAULT_BASE; mp = await buildMap(lat, lon, mapW, bh, 17, s, bm);
+    bm = DEFAULT_BASE; mp = await buildMap(lat, lon, mapW, bh, 17, s, bm, heading);
   }
   if (!mp.got) log('\u26a0\ufe0f Tile peta gagal diunduh, memakai latar polos.');
   g.drawImage(mp.c, mx, y0);
@@ -631,7 +645,7 @@ async function render(lat, lon, dt, by, basemap, gpsReal) {
   return cv;
 }
 
-function exifDump(dt, lat, lon) {
+function exifDump(dt, lat, lon, heading) {
   const ds = dt.d.replace(/-/g, ':') + ' ' + dt.t + ':00';
   const o = { '0th': {}, Exif: {}, GPS: {} };
   o['0th'][piexif.ImageIFD.DateTime] = ds;
@@ -642,6 +656,10 @@ function exifDump(dt, lat, lon) {
     o.GPS[piexif.GPSIFD.GPSLatitude] = piexif.GPSHelper.degToDmsRational(Math.abs(lat));
     o.GPS[piexif.GPSIFD.GPSLongitudeRef] = lon >= 0 ? 'E' : 'W';
     o.GPS[piexif.GPSIFD.GPSLongitude] = piexif.GPSHelper.degToDmsRational(Math.abs(lon));
+  }
+  if (heading != null) {
+    o.GPS[piexif.GPSIFD.GPSImgDirectionRef] = 'T';
+    o.GPS[piexif.GPSIFD.GPSImgDirection] = [Math.round(heading * 100), 100];
   }
   return piexif.dump(o);
 }
@@ -657,6 +675,9 @@ $('btnGo').onclick = async () => {
   if (Number.isNaN(lat) || Number.isNaN(lon)) { alert('Lat/Long harus berupa angka desimal.'); return; }
   if (lat !== null && (Math.abs(lat) > 90 || Math.abs(lon) > 180)) { alert('Lat harus -90..90 dan Long -180..180.'); return; }
   const gpsReal = true;
+  let heading = num($('dir').value);
+  if (Number.isNaN(heading) || (heading !== null && (heading < 0 || heading > 360))) { alert('Arah kamera harus angka 0\u2013360 (derajat dari utara), atau kosongkan.'); return; }
+  if (heading !== null) heading = heading % 360;
   if (lat === null) {
     if (meta.lat != null) { lat = meta.lat; lon = meta.lon; }
     else {
@@ -669,10 +690,10 @@ $('btnGo').onclick = async () => {
   setBusy(true); result = null;
   log('\u23f3 Memproses gambar dan mengunduh peta (' + basemap + ')...');
   try {
-    const cv = await render(lat, lon, dt, by, basemap, gpsReal);
+    const cv = await render(lat, lon, dt, by, basemap, gpsReal, heading);
     let blob;
     if ($('wexif').checked) {
-      const url = piexif.insert(exifDump(dt, gpsReal ? lat : null, gpsReal ? lon : null), cv.toDataURL('image/jpeg', 0.95));
+      const url = piexif.insert(exifDump(dt, gpsReal ? lat : null, gpsReal ? lon : null, heading), cv.toDataURL('image/jpeg', 0.95));
       blob = await (await fetch(url)).blob();
     } else {
       blob = await new Promise((ok, no) => cv.toBlob(b => b ? ok(b) : no(new Error('Gagal membuat JPEG (foto terlalu besar?)')), 'image/jpeg', 0.95));
