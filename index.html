@@ -41,6 +41,11 @@
   #gpswarn button:hover:not(:disabled) { background: #a93226; }
   #srcnote { margin-top: 8px; padding: 8px 10px; border: 1px solid #b7d4f5; background: #eaf3fe; color: #174a86; border-radius: 6px; font-size: 13px; word-break: break-word; }
   #srcnote button { display: block; margin-top: 6px; }
+  #dirbtns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; max-width: 320px; }
+  #dirbtns button { font-size: 13px; padding: 7px 2px; }
+  #dirbtns button.on { background: #1a73e8; border-color: #1a73e8; color: #fff; font-weight: 600; }
+  #dirbtns button.on:hover:not(:disabled) { background: #1765cc; }
+  #dirmid { display: flex; align-items: center; justify-content: center; font-size: 13px; color: #555; }
   .stack { display: flex; flex-direction: column; gap: 14px; }
   /* pemilih peta */
   #pk { position: fixed; inset: 0; z-index: 3000; background: #fff; display: none; flex-direction: column;
@@ -86,6 +91,17 @@
       </div>
       <div class="row" style="margin-top:8px">
         <div><label for="dir">Arah kamera (&deg;, 0 = utara)</label><input id="dir" type="text" inputmode="decimal" placeholder="dari EXIF / kosong = 260"></div>
+      </div>
+      <div id="dirbtns">
+        <button type="button" data-deg="315" title="315&deg;">Barat Laut</button>
+        <button type="button" data-deg="0" title="0&deg;">Utara</button>
+        <button type="button" data-deg="45" title="45&deg;">Timur Laut</button>
+        <button type="button" data-deg="270" title="270&deg;">Barat</button>
+        <div id="dirmid">&#129517;</div>
+        <button type="button" data-deg="90" title="90&deg;">Timur</button>
+        <button type="button" data-deg="225" title="225&deg;">Barat Daya</button>
+        <button type="button" data-deg="180" title="180&deg;">Selatan</button>
+        <button type="button" data-deg="135" title="135&deg;">Tenggara</button>
       </div>
       <div id="srcnote" hidden>
         <span id="srcnoteTxt"></span>
@@ -231,10 +247,15 @@ function updateSrcNote() {
   $('btnRestore').hidden = inUse;
   box.hidden = false;
 }
+function syncDirBtns() {
+  const t = $('dir').value.trim().replace(',', '.'), v = (t === '' || isNaN(+t)) ? null : +t;
+  document.querySelectorAll('#dirbtns button').forEach(b => b.classList.toggle('on', v !== null && Math.abs(v - +b.dataset.deg) < 0.05));
+  $('dirmid').textContent = (v !== null && isFinite(v)) ? v.toFixed(0) + '\u00b0' : '260\u00b0*';
+}
 function restoreOrigin() {
   if (!origin) return false;
   if (origin.dt) { $('date').value = origin.dt.d; $('time').value = origin.dt.t; }
-  if (origin.dir != null) $('dir').value = origin.dir.toFixed(1);
+  if (origin.dir != null) { $('dir').value = origin.dir.toFixed(1); syncDirBtns(); }
   if (origin.lat != null) {
     $('lat').value = origin.lat.toFixed(6); $('lon').value = origin.lon.toFixed(6);
     coordSrc = origin.src;
@@ -349,11 +370,18 @@ function showGpsWarn(on, scroll) {
   if (on && scroll) $('gpswarn').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 $('btnWarnPick').onclick = () => $('btnPick').click();
+$('dir').addEventListener('input', syncDirBtns);
+document.querySelectorAll('#dirbtns button').forEach(b => b.onclick = () => {
+  $('dir').value = b.dataset.deg;
+  syncDirBtns();
+  log('Arah kamera diatur: ' + b.textContent + ' (' + b.dataset.deg + '\u00b0)');
+});
+syncDirBtns();
 ['lat', 'lon'].forEach(id => $(id).addEventListener('input', () => { coordSrc = 'manual'; updateSrcNote(); if ($('lat').value.trim() && $('lon').value.trim()) showGpsWarn(false); }));
 
 function fillFromMeta(clear) {
-  if (meta.dir != null) { $('dir').value = meta.dir.toFixed(1); log('Arah kamera dari foto: ' + meta.dir.toFixed(1) + '\u00b0'); }
-  else if (clear) { $('dir').value = ''; log('\u2139\ufe0f Foto tidak punya arah kamera (EXIF GPSImgDirection). Kerucut peta memakai arah bawaan 260\u00b0 atau isi kolom Arah manual.'); }
+  if (meta.dir != null) { $('dir').value = meta.dir.toFixed(1); syncDirBtns(); log('Arah kamera dari foto: ' + meta.dir.toFixed(1) + '\u00b0'); }
+  else if (clear) { $('dir').value = ''; syncDirBtns(); log('\u2139\ufe0f Foto tidak punya arah kamera (EXIF GPSImgDirection). Kerucut peta memakai arah bawaan 260\u00b0 atau isi kolom Arah manual.'); }
   if (meta.dt) { $('date').value = meta.dt.d; $('time').value = meta.dt.t; log('Tanggal/jam dari foto: ' + meta.dt.d + ' ' + meta.dt.t); }
   else log('\u2139\ufe0f Foto tidak punya data tanggal pengambilan (EXIF). Isi tanggal/jam manual.');
   if (meta.lat != null) {
